@@ -6,6 +6,8 @@ Una mod per Claude Code: ti dice quanto del **limite settimanale di Claude** puo
 - **Banda sopra il prompt**: una barra colorata con la settimana, il ritmo ideale e il budget di oggi; diventa ambra o rossa se vai troppo veloce.
 - **`/ritmo`**: apre un pannello con il grafico della settimana, giorno per giorno, contro il ritmo ideale.
 
+Parla italiano o inglese: segue la lingua scelta nell'app per Mac (selettore IT | EN), altrimenti quella del sistema.
+
 Il budget di ogni giorno è ciò che ti resta diviso per i giorni che mancano al reset, quindi si ricalcola da solo. Serve un abbonamento Claude con limiti d'uso (Pro o Max) e una versione recente di Claude Code.
 
 ## Installazione
@@ -34,7 +36,7 @@ claude plugin uninstall ritmo-settimanale
 
 ## Privacy
 
-Tutto resta sul tuo computer. La mod legge i limiti d'uso che Claude Code conosce già e si salva solo la cronologia delle ultime due settimane, nel proprio spazio locale.
+Tutto resta sul tuo computer. La mod legge i limiti d'uso che Claude Code conosce già e salva lo storico delle settimane (fino a un anno) solo in locale.
 
 ## Bonus
 
@@ -44,7 +46,7 @@ Se usi anche lo screensaver **MU/TH/UR 6000** (in stile Alien), il suo pannello 
 
 ## English
 
-A Claude Code mod that tells you how much of your **weekly Claude limit** you can spend today, so you reach the reset without running dry or leaving credit unused. The interface is in Italian.
+A Claude Code mod that tells you how much of your **weekly Claude limit** you can spend today, so you reach the reset without running dry or leaving credit unused. It speaks Italian or English: it follows the language picked in the Mac app (IT | EN switch), otherwise your system's.
 
 - **Status line**: `Settimana 43% · oggi 6/12%`. This is the week's usage, then today's usage against today's budget.
 - **Band above the prompt**: a coloured bar with the week, the ideal pace and today's budget; it turns amber or red if you go too fast.
@@ -70,4 +72,4 @@ claude plugin install ritmo-settimanale --marketplace andrearicciotti1/ritmo-set
 
 In the desktop app, where `/plugin` doesn't run: click **+** next to the prompt box, then **Plugins**, **Add marketplace** with `andrearicciotti1/ritmo-settimanale`, then **Add plugin**.
 
-Everything stays on your computer.
+Everything stays on your computer: the mod reads the usage limits Claude Code already knows and keeps the weekly history (up to a year) locally only.

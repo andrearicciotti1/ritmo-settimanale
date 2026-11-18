@@ -1,6 +1,15 @@
 {
   "name": "ritmo-settimanale",
-  "owner": { "name": "RCC88" },
-  "metadata": { "description": "Ritmo settimanale: la mod di Claude Code che ti dice quanto del limite settimanale puoi usare oggi" },
-  "plugins": [{ "name": "ritmo-settimanale", "source": "./" }]
+  "owner": {
+    "name": "RCC88"
+  },
+  "metadata": {
+    "description": "Ritmo settimanale (Weekly Pace): la mod di Claude Code che ti dice quanto del limite settimanale puoi usare oggi · the Claude Code mod that tells you how much of your weekly limit you can use today"
+  },
+  "plugins": [
+    {
+      "name": "ritmo-settimanale",
+      "source": "./"
+    }
+  ]
 }

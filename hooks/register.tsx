@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, SessionRateLimit } from 'claude-code'
 
-import type { DayMark, Reading, WindowLog } from '../types'
+import type { DayMark, History, Reading, WindowLog } from '../types'
 
 const PANE = 'ritmo-settimanale'
 const DAY = 86_400_000
@@ -11,7 +11,37 @@ const TOLERANCE = 3 // punti percentuali di scarto considerati "in linea"
 const reading = atom({ plugin: 'ritmo-settimanale', key: 'reading' } as const, null)
 const log = atom({ plugin: 'ritmo-settimanale', key: 'log' } as const, null)
 
-const GIORNI = ['dom', 'lun', 'mar', 'mer', 'gio', 'ven', 'sab']
+// ---------- lingua (IT/EN) ----------
+// La sceglie l'app per Mac (lingua.json accanto ai dati); senza app, segue $LANG.
+type Lang = 'it' | 'en'
+let LANG: Lang = 'it'
+let langAt = 0
+const tr = (it: string, en: string) => (LANG === 'it' ? it : en)
+const GIORNI_IT = ['dom', 'lun', 'mar', 'mer', 'gio', 'ven', 'sab']
+const GIORNI_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+const giorno = (d: Date) => (LANG === 'it' ? GIORNI_IT : GIORNI_EN)[d.getDay()]
+
+async function dataDir($: EngineInterface): Promise<string | null> {
+  const home = ((await $.env.get('HOME')) || '').replace(/\/$/, '')
+  return home ? `${home}/.claude/mods-data/ritmo-settimanale` : null
+}
+
+async function loadLang($: EngineInterface) {
+  const now = Date.now()
+  if (now - langAt < 30_000) return
+  langAt = now
+  try {
+    const dir = await dataDir($)
+    if (dir) {
+      const o = JSON.parse(await $.fs.read(`${dir}/lingua.json`)) as { lang?: string }
+      if (o.lang === 'it' || o.lang === 'en') { LANG = o.lang; return }
+    }
+  } catch {
+    // nessuna scelta salvata
+  }
+  const env = ((await $.env.get('LANG')) || (await $.env.get('LC_ALL')) || '').toLowerCase()
+  LANG = env.startsWith('it') ? 'it' : 'en'
+}
 
 // ---------- calcoli ----------
 
@@ -28,7 +58,7 @@ function midnight(ms: number): number {
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
-const pct1 = (v: number) => (Math.round(v * 10) / 10).toLocaleString('it-IT')
+const pct1 = (v: number) => (Math.round(v * 10) / 10).toLocaleString(LANG === 'it' ? 'it-IT' : 'en-GB')
 
 type Pace = {
   used: number
@@ -64,19 +94,19 @@ function pace(r: Reading, w: WindowLog | null, now: number): Pace | null {
   const perDayFromNow = daysLeft > 0 ? Math.max(0, 100 - used) / Math.max(daysLeft, 1 / 24) : 0
 
   let tone: Pace['tone'] = 'ok'
-  let verdict = 'in linea con il ritmo'
+  let verdict = tr('in linea con il ritmo', 'on pace')
   if (used >= 100) {
     tone = 'bad'
-    verdict = 'limite settimanale raggiunto'
+    verdict = tr('limite settimanale raggiunto', 'weekly limit reached')
   } else if (ahead > TOLERANCE * 3) {
     tone = 'bad'
-    verdict = `avanti di ${pct1(ahead)} punti: rallenta`
+    verdict = tr(`avanti di ${pct1(ahead)} punti: rallenta`, `${pct1(ahead)} points ahead: slow down`)
   } else if (ahead > TOLERANCE) {
     tone = 'warn'
-    verdict = `un po' avanti (+${pct1(ahead)})`
+    verdict = tr(`un po' avanti (+${pct1(ahead)})`, `a bit ahead (+${pct1(ahead)})`)
   } else if (ahead < -TOLERANCE) {
     tone = 'spare'
-    verdict = `hai margine (${pct1(ahead)})`
+    verdict = tr(`sotto il ritmo di ${pct1(-ahead)} punti`, `${pct1(-ahead)} points behind pace`)
   }
 
   return { used, ideal, ahead, start, end, now, usedToday, budgetToday, perDayFromNow, daysLeft, tone, verdict }
@@ -89,7 +119,7 @@ function resetText(end: number): string {
   const d = new Date(end)
   const h = String(d.getHours()).padStart(2, '0')
   const m = String(d.getMinutes()).padStart(2, '0')
-  return `${GIORNI[d.getDay()]} ${d.getDate()} alle ${h}:${m}`
+  return tr(`${giorno(d)} ${d.getDate()} alle ${h}:${m}`, `${giorno(d)} ${d.getDate()} at ${h}:${m}`)
 }
 
 // ---------- disegni SVG ----------
@@ -135,7 +165,7 @@ function chartSvg(p: Pace, w: WindowLog | null): string {
     s += `<line x1="${x(t)}" x2="${x(t)}" y1="${T}" y2="${T + ph}" stroke="${MUTED}" stroke-opacity="0.12"/>`
     if (i < 7) {
       const d = new Date(t + DAY / 2)
-      s += `<text x="${x(t + DAY / 2)}" y="${H - 12}" text-anchor="middle" ${font}>${GIORNI[d.getDay()]} ${d.getDate()}</text>`
+      s += `<text x="${x(t + DAY / 2)}" y="${H - 12}" text-anchor="middle" ${font}>${giorno(d)} ${d.getDate()}</text>`
     }
   }
   // ritmo ideale
@@ -161,7 +191,7 @@ function chartSvg(p: Pace, w: WindowLog | null): string {
   const dayEnd = Math.min(midnight(p.now) + DAY, p.end)
   const target = p.used - p.usedToday + p.budgetToday
   s += `<line x1="${x(p.now)}" x2="${x(dayEnd)}" y1="${y(target)}" y2="${y(target)}" stroke="${c}" stroke-width="2" stroke-dasharray="2 3"/>`
-  s += `<text x="${Math.min(x(dayEnd), W - R)}" y="${y(target) - 6}" text-anchor="end" ${font}>fine oggi ≤ ${pct1(target)}%</text>`
+  s += `<text x="${Math.min(x(dayEnd), W - R)}" y="${y(target) - 6}" text-anchor="end" ${font}>${tr('fine oggi', 'end of today')} ≤ ${pct1(target)}%</text>`
 
   // adesso
   s += `<circle cx="${x(p.now)}" cy="${y(p.used)}" r="4.5" fill="${c}"/>`
@@ -172,6 +202,7 @@ function chartSvg(p: Pace, w: WindowLog | null): string {
 // ---------- registrazione ----------
 
 async function record($: EngineInterface, limits: SessionRateLimit[]) {
+  await loadLang($)
   // ultima lettura di tutti i limiti: la legge anche lo screensaver MU/TH/UR
   if (limits.length) {
     await $.store.set('now', {
@@ -192,6 +223,40 @@ async function record($: EngineInterface, limits: SessionRateLimit[]) {
   saved.days[k] = { start: prev ? Math.min(prev.start, r.pct) : r.pct, last: r.pct }
   await $.store.set(key, saved)
 
+  // registro di tutte le settimane (fino a un anno), per l'app e il widget macOS
+  const hist = ((await $.store.get('hist')) as History | undefined) ?? { weeks: {} }
+  for (const wk of (await $.store.keys()).filter(x => x.startsWith('win:'))) {
+    const wl = (await $.store.get(wk)) as WindowLog | undefined
+    if (!wl || hist.weeks[wl.resetsAt]) continue
+    const lasts = Object.keys(wl.days).sort().map(d => wl.days[d]?.last ?? 0)
+    hist.weeks[wl.resetsAt] = { resetsAt: wl.resetsAt, days: wl.days, final: Math.max(0, ...lasts), at: now }
+  }
+  hist.weeks[r.resetsAt] = { resetsAt: r.resetsAt, days: saved.days, final: r.pct, at: now }
+  for (const old of Object.keys(hist.weeks).sort().slice(0, Math.max(0, Object.keys(hist.weeks).length - 52))) {
+    delete hist.weeks[old]
+  }
+  await $.store.set('hist', hist)
+
+  // copie in ~/.claude/mods-data/ritmo-settimanale/ per l'app macOS e il suo widget
+  try {
+    const dir = await dataDir($)
+    if (dir) {
+      await $.fs.write(
+        `${dir}/stato.json`,
+        JSON.stringify({
+          version: 1,
+          reading: r,
+          log: saved,
+          limits: limits.map(l => ({ kind: l.kind, pct: l.percentUsed, resetsAt: l.resetsAt ?? null })),
+        }),
+      )
+      const weeks = Object.keys(hist.weeks).sort().map(k => hist.weeks[k])
+      await $.fs.write(`${dir}/storico.json`, JSON.stringify({ version: 1, weeks }))
+    }
+  } catch {
+    // file bloccato: lo riscrive la prossima lettura
+  }
+
   // tieni solo le ultime due settimane
   const keys = (await $.store.keys()).filter(x => x.startsWith('win:')).sort()
   for (const old of keys.slice(0, Math.max(0, keys.length - 2))) await $.store.delete(old)
@@ -200,18 +265,19 @@ async function record($: EngineInterface, limits: SessionRateLimit[]) {
   await update($, reading, () => r)
 
   const p = pace(r, saved, now)
-  if (p) $.ui.status(`Settimana ${pct1(p.used)}% · oggi ${pct1(p.usedToday)}/${pct1(p.budgetToday)}%`)
+  if (p) $.ui.status(tr(`Settimana ${pct1(p.used)}% · oggi ${pct1(p.usedToday)}/${pct1(p.budgetToday)}%`, `Week ${pct1(p.used)}% · today ${pct1(p.usedToday)}/${pct1(p.budgetToday)}%`))
 }
 
 async function openPane($: EngineInterface) {
-  return $.ui.open({ id: PANE, title: 'Ritmo settimanale' })
+  return $.ui.open({ id: PANE, title: tr('Ritmo settimanale', 'Weekly Pace') })
 }
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
+    await loadLang($)
     await $.command.register({
       name: 'ritmo',
-      description: 'Grafico del consumo settimanale e quota di oggi',
+      description: tr('Grafico del consumo settimanale e quota di oggi', "Chart of the week's usage and today's share"),
     })
     const usage = await $.session.usage()
     await record($, usage.rateLimits)
@@ -227,18 +293,23 @@ export const register: Register = on => {
     await record($, (await $.session.usage()).rateLimits)
     const r = await read($, reading)
     await openPane($)
-    if (!r) return { text: 'Nessuna lettura del limite settimanale ancora: arriva dopo la prima risposta (solo con abbonamento).' }
+    if (!r) return { text: tr('Nessuna lettura del limite settimanale ancora: arriva dopo la prima risposta (solo con abbonamento).', 'No weekly limit reading yet: it arrives after the first reply (subscription plans only).') }
     const p = pace(r, await read($, log), await $.clock.now())
-    if (!p) return { text: 'Lettura del limite non valida.' }
+    if (!p) return { text: tr('Lettura del limite non valida.', 'Invalid limit reading.') }
     return {
-      text:
+      text: tr(
         `Settimana: ${pct1(p.used)}% usato, ritmo ideale ${pct1(p.ideal)}% (${p.verdict}).\n` +
-        `Oggi: ${pct1(p.usedToday)}% su ${pct1(p.budgetToday)}% disponibili.\n` +
-        `Da qui al reset (${resetText(p.end)}): ${pct1(p.perDayFromNow)}% al giorno.`,
+          `Oggi: ${pct1(p.usedToday)}% su ${pct1(p.budgetToday)}% disponibili.\n` +
+          `Da qui al reset (${resetText(p.end)}): ${pct1(p.perDayFromNow)}% al giorno.`,
+        `Week: ${pct1(p.used)}% used, ideal pace ${pct1(p.ideal)}% (${p.verdict}).\n` +
+          `Today: ${pct1(p.usedToday)}% of ${pct1(p.budgetToday)}% available.\n` +
+          `From now to the reset (${resetText(p.end)}): ${pct1(p.perDayFromNow)}% a day.`,
+      ),
     }
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    await loadLang($)
     const r = await read($, reading)
     if (e.props.hasSurvey || !r) return next(e)
     const p = pace(r, await read($, log), await $.clock.now())
@@ -247,7 +318,10 @@ export const register: Register = on => {
     const { Box, Text, Button } = ui
     const Svg = ui.Svg
     const c = COLORS[p.tone]
-    const label = `Settimana ${pct1(p.used)}% (ideale ${pct1(p.ideal)}%) · oggi ${pct1(p.usedToday)} di ${pct1(p.budgetToday)}% · ${p.verdict}`
+    const label = tr(
+      `Settimana ${pct1(p.used)}% (ideale ${pct1(p.ideal)}%) · oggi ${pct1(p.usedToday)} di ${pct1(p.budgetToday)}% · ${p.verdict}`,
+      `Week ${pct1(p.used)}% (ideal ${pct1(p.ideal)}%) · today ${pct1(p.usedToday)} of ${pct1(p.budgetToday)}% · ${p.verdict}`,
+    )
     const blocks = 20
     const filled = Math.round(clamp(p.used, 0, 100) / 100 * blocks)
     const bar = '█'.repeat(filled) + '░'.repeat(blocks - filled)
@@ -255,17 +329,18 @@ export const register: Register = on => {
     return (
       <Box flexDirection="row" gap={1} alignItems="center">
         {Svg ? (
-          <Svg source={bandSvg(p)} alt={`Limite settimanale ${pct1(p.used)}%, ritmo ideale ${pct1(p.ideal)}%`} width={220} height={14} />
+          <Svg source={bandSvg(p)} alt={tr(`Limite settimanale ${pct1(p.used)}%, ritmo ideale ${pct1(p.ideal)}%`, `Weekly limit ${pct1(p.used)}%, ideal pace ${pct1(p.ideal)}%`)} width={220} height={14} />
         ) : (
           <Text color={c}>{bar}</Text>
         )}
         <Text dimColor>{label}</Text>
-        {Button && <Button key="grafico" label="Grafico" onPress={() => openPane($)} />}
+        {Button && <Button key="grafico" label={tr('Grafico', 'Chart')} onPress={() => openPane($)} />}
       </Box>
     )
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    await loadLang($)
     const ui = $.ui.resolve(e) as Record<string, any>
     const { Box, Text } = ui
     const Svg = ui.Svg
@@ -273,32 +348,41 @@ export const register: Register = on => {
     if (!r) {
       return (
         <Box flexDirection="column">
-          <Text dimColor>Nessuna lettura del limite settimanale ancora.</Text>
-          <Text dimColor>Arriva dopo la prima risposta di Claude (solo con abbonamento).</Text>
+          <Text dimColor>{tr('Nessuna lettura del limite settimanale ancora.', 'No weekly limit reading yet.')}</Text>
+          <Text dimColor>{tr('Arriva dopo la prima risposta di Claude (solo con abbonamento).', "It arrives after Claude's first reply (subscription plans only).")}</Text>
         </Box>
       )
     }
     const w = await read($, log)
     const p = pace(r, w, await $.clock.now())
-    if (!p) return <Text dimColor>Lettura del limite non valida.</Text>
+    if (!p) return <Text dimColor>{tr('Lettura del limite non valida.', 'Invalid limit reading.')}</Text>
     const c = COLORS[p.tone]
 
     return (
       <Box flexDirection="column" gap={1}>
         <Text bold color={c}>{p.verdict}</Text>
         <Text>
-          Usato {pct1(p.used)}% · ritmo ideale {pct1(p.ideal)}% · reset {resetText(p.end)}
+          {tr(
+            `Usato ${pct1(p.used)}% · ritmo ideale ${pct1(p.ideal)}% · reset ${resetText(p.end)}`,
+            `Used ${pct1(p.used)}% · ideal pace ${pct1(p.ideal)}% · reset ${resetText(p.end)}`,
+          )}
         </Text>
         <Text>
-          Oggi: {pct1(p.usedToday)}% su {pct1(p.budgetToday)}% · da qui in poi {pct1(p.perDayFromNow)}% al giorno
+          {tr(
+            `Oggi: ${pct1(p.usedToday)}% su ${pct1(p.budgetToday)}% · da qui in poi ${pct1(p.perDayFromNow)}% al giorno`,
+            `Today: ${pct1(p.usedToday)}% of ${pct1(p.budgetToday)}% · from now on ${pct1(p.perDayFromNow)}% a day`,
+          )}
         </Text>
         {Svg ? (
-          <Svg source={chartSvg(p, w)} alt="Grafico del consumo settimanale contro il ritmo ideale" width={560} height={260} />
+          <Svg source={chartSvg(p, w)} alt={tr('Grafico del consumo settimanale contro il ritmo ideale', "Chart of the week's usage against the ideal pace")} width={560} height={260} />
         ) : (
-          <Text dimColor>(grafico disponibile nell'app desktop)</Text>
+          <Text dimColor>{tr("(grafico disponibile nell'app desktop)", '(chart available in the desktop app)')}</Text>
         )}
         <Text dimColor>
-          Linea tratteggiata: ritmo ideale per arrivare al 100% al reset. Colore: verde in linea, blu margine, giallo/rosso avanti.
+          {tr(
+            'Linea tratteggiata: ritmo ideale per arrivare al 100% al reset. Colore: verde in linea, blu sotto il ritmo, giallo/rosso avanti.',
+            'Dashed line: ideal pace to reach 100% at the reset. Colour: green on pace, blue behind pace, yellow/red ahead.',
+          )}
         </Text>
       </Box>
     )
