@@ -7,6 +7,10 @@ const PANE = 'ritmo-settimanale'
 const DAY = 86_400_000
 const WEEK = 7 * DAY
 const TOLERANCE = 3 // punti percentuali di scarto considerati "in linea"
+const TICK = 60_000 // ogni quanto una sessione controlla se c'è una lettura più nuova
+const POLL = 5 * 60_000 // età oltre la quale la lettura si chiede ad Anthropic
+const RETRY = 15 * 60_000 // pausa dopo un rifiuto (es. 429)
+const USAGE_URL = 'https://api.anthropic.com/api/oauth/usage'
 
 const reading = atom({ plugin: 'ritmo-settimanale', key: 'reading' } as const, null)
 const log = atom({ plugin: 'ritmo-settimanale', key: 'log' } as const, null)
@@ -201,19 +205,91 @@ function chartSvg(p: Pace, w: WindowLog | null): string {
 
 // ---------- registrazione ----------
 
-async function record($: EngineInterface, limits: SessionRateLimit[]) {
-  await loadLang($)
-  // ultima lettura di tutti i limiti: la legge anche lo screensaver MU/TH/UR
-  if (limits.length) {
-    await $.store.set('now', {
-      at: await $.clock.now(),
-      limits: limits.map(l => ({ kind: l.kind, pct: l.percentUsed, resetsAt: l.resetsAt ?? null })),
-    })
+type Last = { reading: Reading; log: WindowLog }
+
+/** Da dove arriva una lettura: chiesta ora, portata da una risposta, o rimasta in memoria (età ignota). */
+type Source = 'poll' | 'response' | 'memory'
+
+/** Lo stesso reset arriva con frazioni di secondo diverse: si arrotonda al minuto, o la settimana si sdoppia. */
+function sameReset(iso: string | undefined): string | undefined {
+  const t = Date.parse(iso ?? '')
+  return Number.isFinite(t) ? new Date(Math.round(t / 60_000) * 60_000).toISOString() : undefined
+}
+
+/** Falso se la lettura è più vecchia di quella già salvata, magari da un'altra sessione. */
+function isNews(r: Reading, last: Reading | undefined, source: Source): boolean {
+  if (!last || source === 'poll') return true
+  const a = Date.parse(r.resetsAt)
+  const b = Date.parse(last.resetsAt)
+  if (a !== b) return a > b
+  if (source === 'memory') return r.pct > last.pct
+  return r.pct >= last.pct || r.at - last.at > 2 * TICK
+}
+
+async function show($: EngineInterface, l: Last) {
+  await update($, log, () => l.log)
+  await update($, reading, () => l.reading)
+  const p = pace(l.reading, l.log, await $.clock.now())
+  if (p) $.ui.status(tr(`Settimana ${pct1(p.used)}% · oggi ${pct1(p.usedToday)}/${pct1(p.budgetToday)}%`, `Week ${pct1(p.used)}% · today ${pct1(p.usedToday)}/${pct1(p.budgetToday)}%`))
+}
+
+/** Chiede ad Anthropic il consumo di adesso, che conta anche sito, telefono e sessioni cloud. */
+async function poll($: EngineInterface): Promise<SessionRateLimit[] | null> {
+  const auth = await $.session.authorize()
+  if (auth?.kind !== 'bearer') return null
+  const res = await $.http.fetch(USAGE_URL, {
+    auth: auth.handle,
+    headers: { 'anthropic-beta': 'oauth-2025-04-20' },
+    timeoutMs: 10_000,
+  })
+  if (!res.ok) return null
+  const body = JSON.parse(res.text) as Record<string, { utilization?: number | null; resets_at?: string | null } | null>
+  const limits: SessionRateLimit[] = []
+  for (const kind of ['five_hour', 'seven_day']) {
+    const w = body[kind]
+    if (typeof w?.utilization !== 'number') continue
+    limits.push({ kind, percentUsed: w.utilization, resetsAt: w.resets_at ?? undefined })
   }
+  return limits.some(l => l.kind === 'seven_day') ? limits : null
+}
+
+/** Allinea la sessione all'ultima lettura di tutte; se è vecchia, una sola sessione ne chiede una nuova. */
+async function sync($: EngineInterface) {
+  const now = await $.clock.now()
+  const last = (await $.store.get('last')) as Last | undefined
+  const mine = await read($, reading)
+  if (last && last.reading.at > (mine?.at ?? 0)) await show($, last)
+  if (last && now - last.reading.at < POLL) return
+  if (now < (((await $.store.get('nextPoll')) as number | undefined) ?? 0)) return
+  await $.store.set('nextPoll', now + POLL)
+  let limits: SessionRateLimit[] | null = null
+  try {
+    limits = await poll($)
+  } catch {
+    // rete assente o risposta illeggibile
+  }
+  if (limits) await record($, limits, 'poll')
+  else await $.store.set('nextPoll', now + RETRY)
+}
+
+async function record($: EngineInterface, raw: SessionRateLimit[], source: Source) {
+  await loadLang($)
+  const limits = raw.map(l => ({ ...l, resetsAt: sameReset(l.resetsAt) }))
+  const now = await $.clock.now()
   const week = limits.find(l => l.kind === 'seven_day')
   if (!week || !week.resetsAt) return
-  const now = await $.clock.now()
   const r: Reading = { pct: week.percentUsed, resetsAt: week.resetsAt, at: now }
+  const last = (await $.store.get('last')) as Last | undefined
+  if (!isNews(r, last?.reading, source)) {
+    if (last) await show($, last)
+    return
+  }
+
+  // ultima lettura di tutti i limiti: la legge anche lo screensaver MU/TH/UR
+  await $.store.set('now', {
+    at: now,
+    limits: limits.map(l => ({ kind: l.kind, pct: l.percentUsed, resetsAt: l.resetsAt ?? null })),
+  })
 
   // storico condiviso tra le sessioni, in $.store
   const key = `win:${r.resetsAt}`
@@ -222,6 +298,7 @@ async function record($: EngineInterface, limits: SessionRateLimit[]) {
   const prev: DayMark | undefined = saved.days[k]
   saved.days[k] = { start: prev ? Math.min(prev.start, r.pct) : r.pct, last: r.pct }
   await $.store.set(key, saved)
+  await $.store.set('last', { reading: r, log: saved } satisfies Last)
 
   // registro di tutte le settimane (fino a un anno), per l'app e il widget macOS
   const hist = ((await $.store.get('hist')) as History | undefined) ?? { weeks: {} }
@@ -261,11 +338,7 @@ async function record($: EngineInterface, limits: SessionRateLimit[]) {
   const keys = (await $.store.keys()).filter(x => x.startsWith('win:')).sort()
   for (const old of keys.slice(0, Math.max(0, keys.length - 2))) await $.store.delete(old)
 
-  await update($, log, () => saved)
-  await update($, reading, () => r)
-
-  const p = pace(r, saved, now)
-  if (p) $.ui.status(tr(`Settimana ${pct1(p.used)}% · oggi ${pct1(p.usedToday)}/${pct1(p.budgetToday)}%`, `Week ${pct1(p.used)}% · today ${pct1(p.usedToday)}/${pct1(p.budgetToday)}%`))
+  await show($, { reading: r, log: saved })
 }
 
 async function openPane($: EngineInterface) {
@@ -280,17 +353,21 @@ export const register: Register = on => {
       description: tr('Grafico del consumo settimanale e quota di oggi', "Chart of the week's usage and today's share"),
     })
     const usage = await $.session.usage()
-    await record($, usage.rateLimits)
+    await record($, usage.rateLimits, 'memory')
+    // non si aspetta: la rete non deve rallentare l'avvio
+    void sync($).catch(() => {})
+    $.clock.every(TICK, () => void sync($).catch(() => {}))
     return next(e)
   })
 
   on('session.measure', async ($, e, next) => {
-    if (e.changed.includes('rateLimits')) await record($, e.rateLimits)
+    if (e.changed.includes('rateLimits')) await record($, e.rateLimits, 'response')
     return next(e)
   })
 
   on('command.run', { command: 'ritmo' }, async $ => {
-    await record($, (await $.session.usage()).rateLimits)
+    await record($, (await $.session.usage()).rateLimits, 'memory')
+    await sync($).catch(() => {})
     const r = await read($, reading)
     await openPane($)
     if (!r) return { text: tr('Nessuna lettura del limite settimanale ancora: arriva dopo la prima risposta (solo con abbonamento).', 'No weekly limit reading yet: it arrives after the first reply (subscription plans only).') }
