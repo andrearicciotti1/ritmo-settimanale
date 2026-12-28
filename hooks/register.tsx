@@ -234,12 +234,16 @@ async function show($: EngineInterface, l: Last) {
   if (p) $.ui.status(tr(`Settimana ${pct1(p.used)}% · oggi ${pct1(p.usedToday)}/${pct1(p.budgetToday)}%`, `Week ${pct1(p.used)}% · today ${pct1(p.usedToday)}/${pct1(p.budgetToday)}%`))
 }
 
-/** Chiede ad Anthropic il consumo di adesso, che conta anche sito, telefono e sessioni cloud. */
-async function poll($: EngineInterface): Promise<SessionRateLimit[] | null> {
+/** L'accesso claude.ai della sessione; senza, la sessione lascia il compito a una collegata. */
+async function signIn($: EngineInterface): Promise<string | null> {
   const auth = await $.session.authorize()
-  if (auth?.kind !== 'bearer') return null
+  return auth?.kind === 'bearer' ? auth.handle : null
+}
+
+/** Chiede ad Anthropic il consumo di adesso, che conta anche sito, telefono e sessioni cloud. */
+async function poll($: EngineInterface, handle: string): Promise<SessionRateLimit[] | null> {
   const res = await $.http.fetch(USAGE_URL, {
-    auth: auth.handle,
+    auth: handle,
     headers: { 'anthropic-beta': 'oauth-2025-04-20' },
     timeoutMs: 10_000,
   })
@@ -262,10 +266,12 @@ async function sync($: EngineInterface) {
   if (last && last.reading.at > (mine?.at ?? 0)) await show($, last)
   if (last && now - last.reading.at < POLL) return
   if (now < (((await $.store.get('nextPoll')) as number | undefined) ?? 0)) return
+  const handle = await signIn($)
+  if (!handle) return
   await $.store.set('nextPoll', now + POLL)
   let limits: SessionRateLimit[] | null = null
   try {
-    limits = await poll($)
+    limits = await poll($, handle)
   } catch {
     // rete assente o risposta illeggibile
   }
@@ -285,10 +291,12 @@ async function answerApp($: EngineInterface) {
   }
   const now = await $.clock.now()
   if (at <= (((await $.store.get('answered')) as number | undefined) ?? 0) || now - at > TICK) return
+  const handle = await signIn($)
+  if (!handle) return
   await $.store.set('answered', at)
   let limits: SessionRateLimit[] | null = null
   try {
-    limits = await poll($)
+    limits = await poll($, handle)
   } catch {
     // rete assente o risposta illeggibile
   }

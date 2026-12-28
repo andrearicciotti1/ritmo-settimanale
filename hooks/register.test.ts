@@ -5,7 +5,7 @@ const RESET = '2026-12-31T04:00:00.000Z'
 const week = (percentUsed: number, resetsAt = RESET) => [{ kind: 'seven_day', percentUsed, resetsAt }]
 
 /** Il motore finto: memoria con le letture di prima, la rete che risponde `api`. */
-function engine(on: any, o: { memory: any[]; api: () => any; store?: Record<string, unknown> }) {
+function engine(on: any, o: { memory: any[]; api: () => any; signedOut?: boolean; store?: Record<string, unknown> }) {
   const clock = mock.clock(on, { now: T0 })
   const store = new Map<string, any>(Object.entries(o.store ?? {}))
   const files = new Map<string, any>()
@@ -26,7 +26,7 @@ function engine(on: any, o: { memory: any[]; api: () => any; store?: Record<stri
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
   on('session.measure', (_: any, e: any) => ({ changed: e.changed }))
   on('session.usage', () => ({ value: { startedAt: T0, context: {}, rateLimits: o.memory } }))
-  on('session.authorize', () => ({ value: { handle: 'x', kind: 'bearer' } }))
+  on('session.authorize', () => ({ value: o.signedOut ? null : { handle: 'x', kind: 'bearer' } }))
   on('http.fetch', () => { calls++; return { value: o.api() } })
   return { clock, store, files, stato: () => files.get('stato.json'), calls: () => calls }
 }
@@ -87,4 +87,14 @@ test('se Anthropic non risponde, il tasto lo dice', async ($, on) => {
   await m.clock.advance(4_000)
   expect(m.files.get('esito.json').ok).toBe(false)
   expect(m.stato().reading.pct).toBe(35)
+})
+
+test('una sessione senza accesso lascia il tasto e i turni a quelle collegate', async ($, on) => {
+  const m = engine(on, { memory: [], signedOut: true, api: () => reply(40) })
+  await start($)
+  m.files.set('aggiorna.json', { at: T0 })
+  await m.clock.advance(9_000)
+  expect(m.files.has('esito.json')).toBe(false)
+  expect(m.store.has('answered')).toBe(false)
+  expect(m.store.has('nextPoll')).toBe(false)
 })
