@@ -36,7 +36,7 @@ claude plugin uninstall ritmo-settimanale
 
 ## Privacy
 
-I dati restano sul tuo computer. La mod legge i limiti d'uso che Claude Code conosce già e, finché una sessione è aperta, ogni 5 minuti circa chiede ad Anthropic il consumo aggiornato con il tuo accesso (così conta anche sito, telefono e cloud). Non vede mai le tue credenziali. Salva lo storico delle settimane (fino a un anno) solo in locale.
+I dati restano sul tuo computer. La mod legge i limiti d'uso che Claude Code conosce già e, finché una sessione è aperta, ogni 20 minuti circa (o subito, col tasto Aggiorna dell'app) chiede ad Anthropic il consumo aggiornato con il tuo accesso (così conta anche sito, telefono e cloud). Non vede mai le tue credenziali. Salva lo storico delle settimane (fino a un anno) solo in locale.
 
 ## Bonus
 
@@ -72,4 +72,4 @@ claude plugin install ritmo-settimanale --marketplace andrearicciotti1/ritmo-set
 
 In the desktop app, where `/plugin` doesn't run: click **+** next to the prompt box, then **Plugins**, **Add marketplace** with `andrearicciotti1/ritmo-settimanale`, then **Add plugin**.
 
-Your data stays on your computer: the mod reads the usage limits Claude Code already knows and, while a session is open, asks Anthropic for the current figure about every 5 minutes using your sign-in (so web, phone and cloud usage count too). It never sees your credentials. It keeps the weekly history (up to a year) locally only.
+Your data stays on your computer: the mod reads the usage limits Claude Code already knows and, while a session is open, asks Anthropic for the current figure about every 20 minutes (or at once, from the app's Refresh button) using your sign-in (so web, phone and cloud usage count too). It never sees your credentials. It keeps the weekly history (up to a year) locally only.

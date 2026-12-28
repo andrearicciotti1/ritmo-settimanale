@@ -7,8 +7,9 @@ const PANE = 'ritmo-settimanale'
 const DAY = 86_400_000
 const WEEK = 7 * DAY
 const TOLERANCE = 3 // punti percentuali di scarto considerati "in linea"
+const ASK = 3_000 // ogni quanto si guarda se l'app ha chiesto un aggiornamento
 const TICK = 60_000 // ogni quanto una sessione controlla se c'è una lettura più nuova
-const POLL = 5 * 60_000 // età oltre la quale la lettura si chiede ad Anthropic
+const POLL = 20 * 60_000 // età oltre la quale la lettura si chiede ad Anthropic
 const RETRY = 15 * 60_000 // pausa dopo un rifiuto (es. 429)
 const USAGE_URL = 'https://api.anthropic.com/api/oauth/usage'
 
@@ -272,6 +273,29 @@ async function sync($: EngineInterface) {
   else await $.store.set('nextPoll', now + RETRY)
 }
 
+/** Il tasto Aggiorna dell'app scrive aggiorna.json: { at }. Una sola sessione risponde, subito, e scrive esito.json. */
+async function answerApp($: EngineInterface) {
+  const dir = await dataDir($)
+  if (!dir) return
+  let at = 0
+  try {
+    at = Number((JSON.parse(await $.fs.read(`${dir}/aggiorna.json`)) as { at?: number }).at) || 0
+  } catch {
+    return // nessuna richiesta
+  }
+  const now = await $.clock.now()
+  if (at <= (((await $.store.get('answered')) as number | undefined) ?? 0) || now - at > TICK) return
+  await $.store.set('answered', at)
+  let limits: SessionRateLimit[] | null = null
+  try {
+    limits = await poll($)
+  } catch {
+    // rete assente o risposta illeggibile
+  }
+  if (limits) await record($, limits, 'poll')
+  await $.fs.write(`${dir}/esito.json`, JSON.stringify({ richiesta: at, ok: limits !== null }))
+}
+
 async function record($: EngineInterface, raw: SessionRateLimit[], source: Source) {
   await loadLang($)
   const limits = raw.map(l => ({ ...l, resetsAt: sameReset(l.resetsAt) }))
@@ -357,6 +381,7 @@ export const register: Register = on => {
     // non si aspetta: la rete non deve rallentare l'avvio
     void sync($).catch(() => {})
     $.clock.every(TICK, () => void sync($).catch(() => {}))
+    $.clock.every(ASK, () => void answerApp($).catch(() => {}))
     return next(e)
   })
 

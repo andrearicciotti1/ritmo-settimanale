@@ -15,7 +15,11 @@ function engine(on: any, o: { memory: any[]; api: () => any; store?: Record<stri
   on('store.set', (_: any, e: any) => { store.set(e.key, e.value); return { value: undefined } })
   on('store.delete', (_: any, e: any) => { store.delete(e.key); return { value: undefined } })
   on('store.keys', () => ({ value: [...store.keys()] }))
-  on('fs.read', () => { throw new Error('ENOENT') })
+  on('fs.read', (_: any, e: any) => {
+    const f = files.get(String(e.path).split('/').pop()!)
+    if (!f) throw new Error('ENOENT')
+    return { value: JSON.stringify(f) }
+  })
   on('fs.write', (_: any, e: any) => { files.set(String(e.path).split('/').pop()!, JSON.parse(e.content ?? e.text ?? e.data)); return { value: undefined } })
   on('command.register', () => ({ value: { command: 'ritmo' } }))
   on('ui.status', () => ({ value: undefined }))
@@ -24,7 +28,7 @@ function engine(on: any, o: { memory: any[]; api: () => any; store?: Record<stri
   on('session.usage', () => ({ value: { startedAt: T0, context: {}, rateLimits: o.memory } }))
   on('session.authorize', () => ({ value: { handle: 'x', kind: 'bearer' } }))
   on('http.fetch', () => { calls++; return { value: o.api() } })
-  return { clock, store, stato: () => files.get('stato.json'), calls: () => calls }
+  return { clock, store, files, stato: () => files.get('stato.json'), calls: () => calls }
 }
 const reply = (pct: number, resets_at = '2026-12-31T03:59:59.943648+00:00') => ({
   status: 200, ok: true, headers: {},
@@ -36,9 +40,9 @@ test('una sessione ferma si aggiorna da sola col consumo fatto altrove', async (
   let pct = 40
   const m = engine(on, { memory: week(35), api: () => reply(pct) })
   await start($)
-  await m.clock.advance(6 * 60_000)
+  await m.clock.advance(21 * 60_000)
   pct = 47
-  await m.clock.advance(6 * 60_000)
+  await m.clock.advance(21 * 60_000)
   expect(m.stato().reading.pct).toBe(47)
   expect(m.stato().reading.resetsAt).toBe(RESET)
   expect(m.calls() <= 3).toBe(true)
@@ -59,4 +63,28 @@ test('dopo un 429 aspetta 15 minuti', async ($, on) => {
   expect(m.calls()).toBe(1)
   await m.clock.advance(3 * 60_000)
   expect(m.calls()).toBe(2)
+})
+
+test('il tasto Aggiorna chiede subito, una volta sola', async ($, on) => {
+  let pct = 40
+  const m = engine(on, { memory: [], api: () => reply(pct) })
+  await start($)
+  await m.clock.advance(60_000)
+  const before = m.calls()
+  pct = 44
+  const at = T0 + 60_000
+  m.files.set('aggiorna.json', { at })
+  await m.clock.advance(9_000)
+  expect(m.calls()).toBe(before + 1)
+  expect(m.stato().reading.pct).toBe(44)
+  expect(m.files.get('esito.json')).toEqual({ richiesta: at, ok: true })
+})
+
+test('se Anthropic non risponde, il tasto lo dice', async ($, on) => {
+  const m = engine(on, { memory: week(35), api: () => ({ status: 429, ok: false, headers: {}, text: '' }) })
+  await start($)
+  m.files.set('aggiorna.json', { at: T0 })
+  await m.clock.advance(4_000)
+  expect(m.files.get('esito.json').ok).toBe(false)
+  expect(m.stato().reading.pct).toBe(35)
 })
