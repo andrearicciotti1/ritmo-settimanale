@@ -21,6 +21,7 @@ function engine(on: any, o: { memory: any[]; api: () => any; signedOut?: boolean
     return { value: JSON.stringify(f) }
   })
   on('fs.write', (_: any, e: any) => { files.set(String(e.path).split('/').pop()!, JSON.parse(e.content ?? e.text ?? e.data)); return { value: undefined } })
+  on('ui.open', () => ({ value: { isPlaced: false } }))
   on('command.register', () => ({ value: { command: 'ritmo' } }))
   on('ui.status', () => ({ value: undefined }))
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
@@ -97,4 +98,13 @@ test('una sessione senza accesso lascia il tasto e i turni a quelle collegate', 
   expect(m.files.has('esito.json')).toBe(false)
   expect(m.store.has('answered')).toBe(false)
   expect(m.store.has('nextPoll')).toBe(false)
+})
+
+test('una sessione breve con /ritmo risponde al tasto prima di chiudersi', async ($, on) => {
+  const m = engine(on, { memory: [], api: () => reply(66) })
+  await start($)
+  m.files.set('aggiorna.json', { at: T0 })
+  await ($ as any).command.run({ command: 'ritmo', args: '' })
+  expect(m.files.get('esito.json')).toEqual({ richiesta: T0, ok: true })
+  expect(m.stato().reading.pct).toBe(66)
 })

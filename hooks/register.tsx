@@ -9,7 +9,8 @@ const WEEK = 7 * DAY
 const TOLERANCE = 3 // punti percentuali di scarto considerati "in linea"
 const ASK = 3_000 // ogni quanto si guarda se l'app ha chiesto un aggiornamento
 const TICK = 60_000 // ogni quanto una sessione controlla se c'è una lettura più nuova
-const POLL = 20 * 60_000 // età oltre la quale la lettura si chiede ad Anthropic
+// età oltre la quale la lettura si chiede ad Anthropic: poco meno di 20 minuti, il passo dell'attività in background
+const POLL = 19 * 60_000
 const RETRY = 15 * 60_000 // pausa dopo un rifiuto (es. 429)
 const USAGE_URL = 'https://api.anthropic.com/api/oauth/usage'
 
@@ -259,7 +260,14 @@ async function poll($: EngineInterface, handle: string): Promise<SessionRateLimi
 }
 
 /** Allinea la sessione all'ultima lettura di tutte; se è vecchia, una sola sessione ne chiede una nuova. */
-async function sync($: EngineInterface) {
+function sync($: EngineInterface): Promise<void> {
+  return (syncing ??= doSync($).finally(() => { syncing = null }))
+}
+// chi arriva mentre una lettura è in corso aspetta quella: `claude -p /ritmo` non deve chiudersi prima
+let syncing: Promise<void> | null = null
+let answering: Promise<void> | null = null
+
+async function doSync($: EngineInterface) {
   const now = await $.clock.now()
   const last = (await $.store.get('last')) as Last | undefined
   const mine = await read($, reading)
@@ -280,7 +288,11 @@ async function sync($: EngineInterface) {
 }
 
 /** Il tasto Aggiorna dell'app scrive aggiorna.json: { at }. Una sola sessione risponde, subito, e scrive esito.json. */
-async function answerApp($: EngineInterface) {
+function answerApp($: EngineInterface): Promise<void> {
+  return (answering ??= doAnswer($).finally(() => { answering = null }))
+}
+
+async function doAnswer($: EngineInterface) {
   const dir = await dataDir($)
   if (!dir) return
   let at = 0
@@ -400,6 +412,7 @@ export const register: Register = on => {
 
   on('command.run', { command: 'ritmo' }, async $ => {
     await record($, (await $.session.usage()).rateLimits, 'memory')
+    await answerApp($).catch(() => {})
     await sync($).catch(() => {})
     const r = await read($, reading)
     await openPane($)
