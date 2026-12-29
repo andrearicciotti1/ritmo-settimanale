@@ -1,6 +1,6 @@
 {
   "name": "ritmo-settimanale",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Quanto del limite settimanale puoi usare oggi per arrivare preciso al reset · How much of your weekly limit you can use today to land right on the reset",
   "types": "./types/index.d.ts",
   "author": {
